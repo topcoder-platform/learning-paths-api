@@ -40,7 +40,7 @@ async function getCourseIdsToRemove() {
     // courses list.
     const coursesRemoved = await prisma.$queryRaw`
         SELECT tc.id as course_id
-        FROM ${process.env.TCA_PG_SCHEMA}."TopcoderUdemyCourse" tc
+        FROM "TopcoderUdemyCourse" tc
         left outer join "UdemyCourse" uc on uc.id = tc.id
         where tc.status = 'available'
             and uc.id is null

@@ -6,7 +6,7 @@
   "deployRoleArn": "arn:aws:iam::811668436784:role/learning-paths-api-dev-deploy",
   "taskRoleArn": "arn:aws:iam::811668436784:role/learning-paths-v5-container-role",
   "executionRoleArn": "arn:aws:iam::811668436784:role/ecsTaskExecutionRole",
-  "cluster": "tc-learning-paths-serverless",
+  "cluster": "Member",
   "service": "learning-paths-api",
   "taskFamily": "learning-paths-api",
   "circleciOrgId": "947bef5e-1669-415d-b83c-4fc85155b7df",

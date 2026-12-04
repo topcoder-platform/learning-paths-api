@@ -15,5 +15,8 @@
   "branch": "develop",
   "images": {
     "learning-paths-api": "learning-paths-api"
+  },
+  "imageUsers": {
+    "learning-paths-api": "app"
   }
 }

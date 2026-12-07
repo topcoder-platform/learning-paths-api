@@ -4,6 +4,8 @@ const { once } = require('node:events')
 const { createHmac, generateKeyPairSync, sign } = require('node:crypto')
 
 Object.assign(process.env, {
+  LEGACY_HS256_ISSUERS: 'https://issuer.test.invalid/',
+  LEGACY_HS256_ACCEPT_UNTIL: new Date(Date.now() + 3600000).toISOString(),
   AUTH_SECRET: 'a-fixture-secret-with-at-least-32-bytes',
   VALID_ISSUERS: '["https://issuer.test.invalid/"]',
   JWT_AUDIENCE: 'fixture-browser',
@@ -19,7 +21,7 @@ let rsaIssuer
 function token (claims, secret = process.env.AUTH_SECRET, algorithm = claims.gty ? 'RS256' : 'HS256') {
   const rsa = algorithm === 'RS256'
   const header = Buffer.from(JSON.stringify(rsa ? { alg: 'RS256', typ: 'JWT', kid: 'fixture' } : { alg: 'HS256', typ: 'JWT' })).toString('base64url')
-  const payload = Buffer.from(JSON.stringify({ emailVerified: true, iss: rsa ? rsaIssuer : 'https://issuer.test.invalid/', exp: Math.floor(Date.now() / 1000) + 60, ...claims })).toString('base64url')
+  const payload = Buffer.from(JSON.stringify({ emailVerified: true, iat: Math.floor(Date.now() / 1000), iss: rsa ? rsaIssuer : 'https://issuer.test.invalid/', exp: Math.floor(Date.now() / 1000) + 60, ...claims })).toString('base64url')
   const data = `${header}.${payload}`
   const signature = rsa ? sign('RSA-SHA256', Buffer.from(data), privateKey).toString('base64url') : createHmac('sha256', secret).update(data).digest('base64url')
   return `${data}.${signature}`

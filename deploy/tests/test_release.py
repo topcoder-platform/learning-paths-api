@@ -77,8 +77,13 @@ class ReleaseTests(unittest.TestCase):
                     expected = r.SUITE_TASK_REQUEST(self.manifest, self.aws.task, self.aws.tags, self.images)
                     self.assertEqual(self.request(), expected)
             self.aws.task['containerDefinitions'][0]['secrets'] = []
-            self.assertEqual(self.request()['containerDefinitions'][0]['secrets'],
-                             [{'name': 'JWT_AUDIENCE', 'valueFrom': reference}])
+            expected_refs = [{'name': 'JWT_AUDIENCE', 'valueFrom': reference}]
+            if self.manifest['environment'] == 'dev':
+                expected_refs.insert(0, {
+                    'name': 'JWT_ISSUER_POLICIES',
+                    'valueFrom': r.d.arn(self.manifest, 'ssm', 'parameter/config/common/global-appvar/JWT_ISSUER_POLICIES'),
+                })
+            self.assertEqual(self.request()['containerDefinitions'][0]['secrets'], expected_refs)
 
     def test_conflicting_duplicate_and_plaintext_audiences_stop_release(self):
         reference = {'name': 'JWT_AUDIENCE', 'valueFrom': r.AUDIENCE_PARAMETER}
@@ -107,7 +112,7 @@ class ReleaseTests(unittest.TestCase):
     def test_full_release_registers_and_verifies_binding_without_secret_reads(self):
         self.release()
         bindings = self.aws.registered['containerDefinitions'][0]['secrets']
-        self.assertEqual([s['name'] for s in bindings], ['AUTH0_AUDIENCE', 'JWT_AUDIENCE'])
+        self.assertEqual([s['name'] for s in bindings], ['AUTH0_AUDIENCE', 'JWT_ISSUER_POLICIES', 'JWT_AUDIENCE'])
         self.assertEqual(self.aws.service['taskDefinition'], self.aws.registered['taskDefinitionArn'])
         self.assertTrue(any(op == 'describe-tasks' for _, op, _ in self.aws.calls))
         self.assertFalse(any(api in ('ssm', 'secretsmanager', 'kms') for api, _, _ in self.aws.calls))

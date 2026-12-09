@@ -19,6 +19,11 @@ commands:
           git checkout --quiet --detach FETCH_HEAD
           test "$(git rev-parse HEAD)" = "$CIRCLE_SHA1"
   checkout-suite:
+    parameters:
+      environment:
+        type: enum
+        enum: [branch, dev, prod]
+        default: branch
     steps:
     - run:
         name: Verify the pinned ECS deployment suite
@@ -26,9 +31,14 @@ commands:
           set -euo pipefail
           git init --quiet /tmp/tc-deploy-scripts
           git -C /tmp/tc-deploy-scripts remote add origin https://github.com/topcoder-platform/tc-deploy-scripts.git
+          suite_branch=${CIRCLE_BRANCH:-}
+          case "<< parameters.environment >>" in
+            dev) suite_branch=develop ;;
+            prod) suite_branch=master ;;
+          esac
           suite_ref=a7dc05aae8262821e4314f8ff628508a5b9d882d
           suite_sha=a7dc05aae8262821e4314f8ff628508a5b9d882d
-          case "${CIRCLE_BRANCH:-}" in
+          case "$suite_branch" in
             dev|develop|feat/dev-identity-rs256)
               suite_ref=0a133f37567d02182e3264cc7d85612112657089
               suite_sha=$suite_ref
@@ -38,15 +48,27 @@ commands:
           git -C /tmp/tc-deploy-scripts checkout --quiet --detach FETCH_HEAD
           test "$(git -C /tmp/tc-deploy-scripts rev-parse HEAD)" = "$suite_sha"
 jobs:
+  deployment-checks:
+    parameters:
+      environment:
+        type: enum
+        enum: [dev, prod]
+    environment:
+      TEST_DEPLOY_ENV: << parameters.environment >>
+    executor: reviewed
+    steps:
+    - checkout-source
+    - checkout-suite:
+        environment: << parameters.environment >>
+    - run:
+        name: Verify browser audience binding and deployment safeguards offline
+        command: python3 -m unittest discover -s deploy/tests -v
   build:
     executor: reviewed
     steps:
     - checkout-source
     - setup_remote_docker
     - checkout-suite
-    - run:
-        name: Verify browser audience binding and deployment safeguards offline
-        command: python3 -m unittest discover -s deploy/tests -v
     - run:
         name: Build committed source without AWS or broker credentials
         command: |
@@ -87,7 +109,12 @@ jobs:
 workflows:
   release:
     jobs:
-    - build
+    - deployment-checks:
+        matrix:
+          parameters:
+            environment: [dev, prod]
+    - build:
+        requires: [deployment-checks]
     - deploy:
         name: deploy-dev
         environment: dev

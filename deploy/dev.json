@@ -15,5 +15,13 @@
   "branch": "develop",
   "images": {
     "learning-paths-api": "learning-paths-api"
+  },
+  "imageUsers": {
+    "learning-paths-api": "app"
+  },
+  "devJwtParameters": {
+    "learning-paths-api": [
+      "/config/common/global-appvar/JWT_ISSUER_POLICIES"
+    ]
   }
 }

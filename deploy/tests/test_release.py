@@ -4,6 +4,7 @@ from copy import deepcopy
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import unittest
 from unittest.mock import patch
@@ -33,11 +34,13 @@ class FakeAWS(fixtures.FakeAWS):
 
 class ReleaseTests(unittest.TestCase):
     def setUp(self):
-        self.manifest = r.d.read_manifest(ROOT / 'deploy/dev.json')
+        self.environment = os.environ.get('TEST_DEPLOY_ENV', 'dev')
+        self.manifest_path = ROOT / f'deploy/{self.environment}.json'
+        self.manifest = r.d.read_manifest(self.manifest_path)
         self.aws = FakeAWS(self.manifest)
         self.aws.task['containerDefinitions'][0]['name'] = r.APP
         self.aws.task['containerDefinitions'][0]['healthCheck'] = r.d.validate_health_checks(
-            self.manifest, json.loads((ROOT / 'deploy/dev-healthcheck.json').read_text()))[r.APP]
+            self.manifest, json.loads((ROOT / f'deploy/{self.environment}-healthcheck.json').read_text()))[r.APP]
         self.aws.task['containerDefinitions'][0]['secrets'] = [
             {'name': 'AUTH0_AUDIENCE', 'valueFrom': '/config/common/global-appvar/AUTH0_AUDIENCE'}]
         self.publisher = fixtures.FakePublisher(self.manifest)
@@ -48,12 +51,12 @@ class ReleaseTests(unittest.TestCase):
         return r.task_request(self.manifest, self.aws.task, self.aws.tags, self.images)
 
     def release(self):
-        env = {'CIRCLE_BRANCH': 'develop', 'CIRCLE_PROJECT_USERNAME': 'topcoder-platform',
+        env = {'CIRCLE_BRANCH': self.manifest['branch'], 'CIRCLE_PROJECT_USERNAME': 'topcoder-platform',
                'CIRCLE_PROJECT_REPONAME': r.APP, 'CIRCLE_SHA1': fixtures.SHA, 'CIRCLE_BUILD_NUM': '123'}
         with patch.dict('os.environ', env, clear=True), \
                 patch.object(r.d, 'authenticate', return_value=self.aws), \
                 patch.object(r.d, 'Publisher', return_value=self.publisher), redirect_stdout(io.StringIO()):
-            r.main([str(ROOT / 'deploy/dev.json')])
+            r.main([str(self.manifest_path)])
 
     def test_adds_only_browser_reference_and_preserves_input(self):
         self.aws.task['containerDefinitions'].append({'name': 'metrics', 'image': 'metrics:stable'})
@@ -61,35 +64,33 @@ class ReleaseTests(unittest.TestCase):
         expected = r.SUITE_TASK_REQUEST(self.manifest, original, self.aws.tags, self.images)
         expected['containerDefinitions'][0]['secrets'].append({
             'name': 'JWT_AUDIENCE',
-            'valueFrom': 'arn:aws:ssm:us-east-1:811668436784:parameter' + r.AUDIENCE_PARAMETER})
+            'valueFrom': r.d.arn(self.manifest, 'ssm', 'parameter' + r.AUDIENCE_PARAMETER)})
         self.assertEqual(self.request(), expected)
         self.assertEqual(self.aws.task, original)
 
-    def test_dev_and_prod_existing_shared_bindings_are_preserved(self):
-        for environment in ('dev', 'prod'):
-            self.manifest = r.d.read_manifest(ROOT / f'deploy/{environment}.json')
-            self.aws.task = fixtures.task(self.manifest)
-            self.aws.task['containerDefinitions'][0]['name'] = r.APP
-            reference = f"arn:aws:ssm:us-east-1:{self.manifest['accountId']}:parameter{r.AUDIENCE_PARAMETER}"
-            for value in (r.AUDIENCE_PARAMETER, reference):
-                with self.subTest(environment=environment, reference=value):
-                    self.aws.task['containerDefinitions'][0]['secrets'] = [{'name': 'JWT_AUDIENCE', 'valueFrom': value}]
-                    expected = r.SUITE_TASK_REQUEST(self.manifest, self.aws.task, self.aws.tags, self.images)
-                    self.assertEqual(self.request(), expected)
-            self.aws.task['containerDefinitions'][0]['secrets'] = []
-            expected_refs = [{'name': 'JWT_AUDIENCE', 'valueFrom': reference}]
-            if self.manifest['environment'] == 'dev':
-                expected_refs.insert(0, {
-                    'name': 'JWT_ISSUER_POLICIES',
-                    'valueFrom': r.d.arn(self.manifest, 'ssm', 'parameter/config/common/global-appvar/JWT_ISSUER_POLICIES'),
-                })
-            self.assertEqual(self.request()['containerDefinitions'][0]['secrets'], expected_refs)
+    def test_existing_shared_bindings_are_preserved(self):
+        self.aws.task = fixtures.task(self.manifest)
+        self.aws.task['containerDefinitions'][0]['name'] = r.APP
+        reference = f"arn:aws:ssm:us-east-1:{self.manifest['accountId']}:parameter{r.AUDIENCE_PARAMETER}"
+        for value in (r.AUDIENCE_PARAMETER, reference):
+            with self.subTest(reference=value):
+                self.aws.task['containerDefinitions'][0]['secrets'] = [{'name': 'JWT_AUDIENCE', 'valueFrom': value}]
+                expected = r.SUITE_TASK_REQUEST(self.manifest, self.aws.task, self.aws.tags, self.images)
+                self.assertEqual(self.request(), expected)
+        self.aws.task['containerDefinitions'][0]['secrets'] = []
+        expected_refs = [{'name': 'JWT_AUDIENCE', 'valueFrom': reference}]
+        if self.manifest['environment'] == 'dev':
+            expected_refs.insert(0, {
+                'name': 'JWT_ISSUER_POLICIES',
+                'valueFrom': r.d.arn(self.manifest, 'ssm', 'parameter/config/common/global-appvar/JWT_ISSUER_POLICIES'),
+            })
+        self.assertEqual(self.request()['containerDefinitions'][0]['secrets'], expected_refs)
 
     def test_conflicting_duplicate_and_plaintext_audiences_stop_release(self):
         reference = {'name': 'JWT_AUDIENCE', 'valueFrom': r.AUDIENCE_PARAMETER}
         cases = [
             {'secrets': [{'name': 'JWT_AUDIENCE', 'valueFrom': '/config/common/global-appvar/AUTH0_AUDIENCE'}]},
-            {'secrets': [{'name': 'JWT_AUDIENCE', 'valueFrom': 'arn:aws:ssm:us-east-1:409275337247:parameter' + r.AUDIENCE_PARAMETER}]},
+            {'secrets': [{'name': 'JWT_AUDIENCE', 'valueFrom': 'arn:aws:ssm:us-east-1:111111111111:parameter' + r.AUDIENCE_PARAMETER}]},
             {'secrets': [reference, reference]},
             {'environment': [{'name': 'JWT_AUDIENCE', 'value': 'browser-client'}]},
         ]
@@ -104,7 +105,7 @@ class ReleaseTests(unittest.TestCase):
                 self.assertIsNone(self.aws.registered)
 
     def test_suite_still_rejects_role_changes(self):
-        self.aws.task['taskRoleArn'] = 'arn:aws:iam::811668436784:role/unreviewed'
+        self.aws.task['taskRoleArn'] = f"arn:aws:iam::{self.manifest['accountId']}:role/unreviewed"
         with self.assertRaises(r.d.DeployError):
             self.release()
         self.assertEqual(self.publisher.calls, [])
@@ -112,7 +113,10 @@ class ReleaseTests(unittest.TestCase):
     def test_full_release_registers_and_verifies_binding_without_secret_reads(self):
         self.release()
         bindings = self.aws.registered['containerDefinitions'][0]['secrets']
-        self.assertEqual([s['name'] for s in bindings], ['AUTH0_AUDIENCE', 'JWT_ISSUER_POLICIES', 'JWT_AUDIENCE'])
+        expected = ['AUTH0_AUDIENCE', 'JWT_AUDIENCE']
+        if self.environment == 'dev':
+            expected.insert(1, 'JWT_ISSUER_POLICIES')
+        self.assertEqual([s['name'] for s in bindings], expected)
         self.assertEqual(self.aws.service['taskDefinition'], self.aws.registered['taskDefinitionArn'])
         self.assertTrue(any(op == 'describe-tasks' for _, op, _ in self.aws.calls))
         self.assertFalse(any(api in ('ssm', 'secretsmanager', 'kms') for api, _, _ in self.aws.calls))
